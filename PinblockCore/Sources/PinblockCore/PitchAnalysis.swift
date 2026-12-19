@@ -204,14 +204,12 @@ enum PartialFitter {
         let window = Array(samples.suffix(length))
         let magnitudes = Fourier.magnitudes(of: window)
         let noise = Spectrum.median(magnitudes)
-        let prefix = Spectrum.prefixSums(magnitudes)
         var guessF1 = expectedF1
         var guessB = max(0, bGuess)
         var readings: [PartialReading] = []
         for _ in 0..<2 {
             readings = locate(
                 magnitudes: magnitudes,
-                prefix: prefix,
                 fftLength: length,
                 sampleRate: sampleRate,
                 f1: guessF1,
@@ -257,7 +255,6 @@ enum PartialFitter {
 
     private static func locate(
         magnitudes: [Float],
-        prefix: [Double],
         fftLength: Int,
         sampleRate: Double,
         f1: Double,
@@ -276,7 +273,6 @@ enum PartialFitter {
                 sampleRate: sampleRate,
                 near: predicted,
                 windowCents: window,
-                prefix: prefix,
                 globalFloor: noise
             ), peak.localSNR >= 4.0 else { continue }
             readings.append(PartialReading(n: n, frequency: peak.frequency, magnitude: Double(peak.magnitude)))
@@ -323,7 +319,6 @@ enum NoteDetector {
         fftLength: Int,
         sampleRate: Double,
         tunings: [NoteTuning],
-        prefix: [Double]? = nil,
         globalFloor: Float? = nil
     ) -> NoteDetection? {
         guard !tunings.isEmpty, magnitudes.count > 16, fftLength > 0, sampleRate > 0 else { return nil }
@@ -340,10 +335,11 @@ enum NoteDetector {
         guard maxMag > 1e-6 else { return nil }
 
         let floor = globalFloor ?? Spectrum.median(magnitudes)
-        let sums = prefix ?? Spectrum.prefixSums(magnitudes)
-        let dominantFloor = max(Spectrum.localNoiseFloor(prefix: sums, count: magnitudes.count, bin: dominantBin), Double(floor) * 0.5, 1e-9)
+        let dominantFloor = max(Spectrum.localNoiseFloor(magnitudes: magnitudes, bin: dominantBin), Double(floor) * 0.5, 1e-9)
         let dominantSNR = Double(maxMag) / dominantFloor
-        guard dominantSNR >= 3.8 else { return nil }
+        // Reject broadband/white noise: a real tonal partial concentrates energy into 1-2 bins
+        // and easily exceeds 6.5x local median floor, whereas white noise peaks top out around 3.5-5.5x.
+        guard dominantSNR >= 6.5 else { return nil }
 
         var bestMidi = 0
         var bestScore = 0.0
@@ -375,10 +371,9 @@ enum NoteDetector {
                     sampleRate: sampleRate,
                     near: predicted,
                     windowCents: search,
-                    prefix: sums,
                     globalFloor: floor
                 ) else { continue }
-                guard peak.localSNR >= 3.2, peak.magnitude >= maxMag * 0.025 else { continue }
+                guard peak.localSNR >= 3.5, peak.magnitude >= maxMag * 0.025 else { continue }
                 guard let offset = Cents.between(predicted, peak.frequency) else { continue }
                 let relMag = Double(peak.magnitude / maxMag)
                 let w = relMag * PB.ln(1 + min(peak.localSNR, 60.0))
@@ -427,10 +422,9 @@ enum NoteDetector {
                     sampleRate: sampleRate,
                     near: predicted,
                     windowCents: window,
-                    prefix: sums,
                     globalFloor: floor
                 ) else { continue }
-                guard peak.localSNR >= 3.0, peak.magnitude >= maxMag * 0.025 else { continue }
+                guard peak.localSNR >= 3.2, peak.magnitude >= maxMag * 0.025 else { continue }
 
                 let relMag = Double(peak.magnitude / maxMag)
                 let snrTerm = PB.ln(1 + min(peak.localSNR, 80.0))
@@ -471,12 +465,13 @@ enum NoteDetector {
                 }
             }
 
-            // Require at least 2 partials below C6 unless it's a strong dominant fundamental (e.g. pure tone / treble).
-            if midi < 84 && matchedCount < 2 {
-                let singleStrongFundamental = (matchedCount == 1 && oddEnergy > 0.65 && explainsDominant && maxSNR >= 10.0)
+            if matchedCount == 0 { continue }
+            // A single-partial match (high treble C6-C8 or pure sine) must be a genuine
+            // dominant tonal peak, never a random noise spike.
+            if matchedCount == 1 {
+                let singleStrongFundamental = (oddEnergy > 0.65 && explainsDominant && maxSNR >= 9.0)
                 if !singleStrongFundamental { continue }
             }
-            if matchedCount == 0 { continue }
 
             // Sub-harmonic rejection: if virtually all energy sits on even partials (2, 4, 6, 8),
             // this candidate is an octave below the real note.
@@ -506,9 +501,9 @@ enum NoteDetector {
             }
         }
 
-        guard bestMidi != 0, bestScore >= 1.8, bestMaxSNR >= 4.0 else { return nil }
+        guard bestMidi != 0, bestScore >= 2.0, bestMaxSNR >= 5.5 else { return nil }
         let margin = secondScore > 0 ? (bestScore - secondScore) / bestScore : 1.0
-        let snrConf = min(1.0, max(0.0, (bestMaxSNR - 3.5) / 14.0))
+        let snrConf = min(1.0, max(0.0, (bestMaxSNR - 4.0) / 14.0))
         let marginConf = min(1.0, max(0.0, margin / 0.22))
         let confidence = min(1.0, snrConf * (0.45 + 0.55 * marginConf))
         return NoteDetection(midi: bestMidi, confidence: confidence, shiftCents: bestShift)
@@ -571,7 +566,6 @@ public final class LivePitchTracker {
         let window = ring.suffix(length)
         let magnitudes = Fourier.magnitudes(of: window)
         let globalFloor = Spectrum.median(magnitudes)
-        let prefix = Spectrum.prefixSums(magnitudes)
 
         let detection: NoteDetection?
         if detectNote && gained.rms >= 0.0004 {
@@ -580,7 +574,6 @@ public final class LivePitchTracker {
                 fftLength: length,
                 sampleRate: sampleRate,
                 tunings: tunings,
-                prefix: prefix,
                 globalFloor: globalFloor
             )
         } else {
@@ -595,10 +588,9 @@ public final class LivePitchTracker {
                   sampleRate: sampleRate,
                   near: targetFrequency,
                   windowCents: windowCents,
-                  prefix: prefix,
                   globalFloor: globalFloor
               ),
-              peak.localSNR >= 3.2 else {
+              peak.localSNR >= 3.5 else {
             smoothedCents = nil
             return PitchReading.silent(
                 target: targetFrequency,
@@ -670,12 +662,10 @@ public final class LivePitchTracker {
         let window = ring.suffix(length)
         let magnitudes = Fourier.magnitudes(of: window)
         let globalFloor = Spectrum.median(magnitudes)
-        let prefix = Spectrum.prefixSums(magnitudes)
 
         // Always run NoteDetector independently of whether the currently selected note is sounding!
         let detection: NoteDetection?
         if detectNote && gained.rms >= 0.0004 {
-            // For auto-note detection, use full 16384 resolution when available so bass notes separate cleanly.
             if length < 16_384 && ring.count >= 16_384 {
                 let detWindow = ring.suffix(16_384)
                 let detMags = Fourier.magnitudes(of: detWindow)
@@ -691,7 +681,6 @@ public final class LivePitchTracker {
                     fftLength: length,
                     sampleRate: sampleRate,
                     tunings: tunings,
-                    prefix: prefix,
                     globalFloor: globalFloor
                 )
             }
@@ -725,10 +714,8 @@ public final class LivePitchTracker {
                 sampleRate: sampleRate,
                 near: target,
                 windowCents: windowCents,
-                prefix: prefix,
                 globalFloor: globalFloor
-            ), peak.localSNR >= 3.2 else { continue }
-            // Prefer higher SNR, higher magnitude, slight preference for already-locked partial for hysteresis.
+            ), peak.localSNR >= 3.5 else { continue }
             let hysteresis = (partial == lockedPartial) ? 1.15 : 1.0
             let rankBias = 1.0 - Double(rank) * 0.06
             let quality = PB.ln(1 + min(peak.localSNR, 80.0)) * Double(peak.magnitude).squareRoot() * hysteresis * rankBias
@@ -789,8 +776,11 @@ public final class LivePitchTracker {
         let centerDrifted = abs(peak.frequency - heterodyne.centerFrequency) > max(4.0, targetFrequency * 0.012)
         if targetMoved || centerDrifted {
             heterodyne.start(centerFrequency: peak.frequency, sampleRate: sampleRate)
-            // Feed only the recent 0.5 s so a new note never drags in stale audio from the previous note.
-            let seedCount = min(ring.count, Int(sampleRate * 0.50))
+            // In live streaming mode (small chunks), only seed with the latest ~150 ms so
+            // switching to a new note doesn't drag in stale audio from the previous note.
+            // In single-shot / large-buffer mode, seed up to 450 ms.
+            let maxSeedSeconds = gainedSamples.count <= 8_192 ? 0.15 : 0.45
+            let seedCount = min(ring.count, max(gainedSamples.count, Int(sampleRate * maxSeedSeconds)))
             heterodyne.process(ring.suffix(seedCount))
             lockedTarget = targetFrequency
             lockedPartial = partial
@@ -802,7 +792,6 @@ public final class LivePitchTracker {
         }
 
         let refined = heterodyne.estimate()
-        // Sanity check: reject refined frequency if it wandered wildly outside the peak neighborhood.
         let useRefined: Bool
         if let refined, let diff = Cents.between(peak.frequency, refined.frequency), abs(diff) < 45 {
             useRefined = true
@@ -812,18 +801,16 @@ public final class LivePitchTracker {
         let measured = useRefined ? refined!.frequency : peak.frequency
         let rawCents = Cents.between(targetFrequency, measured) ?? 0
 
-        // Gentle exponential smoothing for rock-steady strobe without sluggishness.
         let cents: Double
         if let previous = smoothedCents, abs(rawCents - previous) < 12.0 {
-            let alpha = useRefined ? 0.38 : 0.50
+            let alpha = useRefined ? 0.42 : 0.50
             cents = previous + alpha * (rawCents - previous)
         } else {
             cents = rawCents
         }
         smoothedCents = cents
 
-        // Confidence from local spectral SNR and RMS (no harsh fixed amplitude cutoff).
-        let snrConfidence = min(1.0, max(0.0, (peak.localSNR - 3.0) / 14.0))
+        let snrConfidence = min(1.0, max(0.0, (peak.localSNR - 3.5) / 16.0))
         let rmsConfidence = min(1.0, max(0.0, (rms - 0.00035) / 0.0018))
         var confidence = snrConfidence * (0.35 + 0.65 * rmsConfidence)
         if !useRefined {

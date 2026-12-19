@@ -3,8 +3,6 @@
 /// The oscillator sits on a coarse FFT estimate. A one-pole lowpass rejects every
 /// partial except the one being measured, and a linear fit to the unwrapped
 /// baseband phase gives the residual frequency to sub-0.1 cent precision.
-/// Uses a short settle period and a responsive sliding window so the strobe reacts
-/// immediately to tuning-hammer turns and tracks fast-decaying treble notes.
 final class HeterodyneTracker {
     private(set) var centerFrequency: Double = 0
     private var sampleRate: Double = 0
@@ -19,14 +17,14 @@ final class HeterodyneTracker {
 
     private var settleSeconds: Double {
         if centerFrequency >= 1500 { return 0.04 }
-        if centerFrequency >= 400 { return 0.07 }
-        return 0.10
+        if centerFrequency >= 350 { return 0.06 }
+        return 0.08
     }
 
     private var windowSeconds: Double {
-        if centerFrequency >= 1500 { return 0.28 }
-        if centerFrequency >= 400 { return 0.45 }
-        return 0.60
+        if centerFrequency >= 1500 { return 0.22 }
+        if centerFrequency >= 350 { return 0.32 }
+        return 0.38
     }
 
     func reset() {
@@ -49,7 +47,14 @@ final class HeterodyneTracker {
 
     func process(_ samples: [Float]) {
         guard centerFrequency > 0, sampleRate > 0, !samples.isEmpty else { return }
-        let cutoff = min(max(10.0, centerFrequency * 0.035), 35.0)
+        let cutoff: Double
+        if centerFrequency < 250 {
+            cutoff = 6.5
+        } else if centerFrequency < 1500 {
+            cutoff = min(20.0, centerFrequency * 0.03)
+        } else {
+            cutoff = 30.0
+        }
         let alpha = 1 - PB.exp(-2 * PB.pi * cutoff / sampleRate)
         let dPhase = 2 * PB.pi * centerFrequency / sampleRate
         let settle = settleSeconds
@@ -102,7 +107,6 @@ final class HeterodyneTracker {
         amplitude /= Double(count)
         guard amplitude > 1e-7 else { return nil }
 
-        // Shift times relative to times[0] for numerical stability in the linear fit.
         let t0 = times[0]
         var sumT = 0.0
         var sumP = 0.0

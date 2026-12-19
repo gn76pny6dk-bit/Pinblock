@@ -34,42 +34,33 @@ enum Spectrum {
         return sorted[sorted.count / 2]
     }
 
-    /// Prefix sums of magnitudes so local neighborhood noise floors are O(1) per bin.
-    static func prefixSums(_ magnitudes: [Float]) -> [Double] {
-        var sums = [Double](repeating: 0, count: magnitudes.count + 1)
-        var acc = 0.0
-        for i in 0..<magnitudes.count {
-            acc += Double(magnitudes[i])
-            sums[i + 1] = acc
-        }
-        return sums
-    }
-
-    /// Local background average around `bin`, excluding the main lobe `[bin-3 ... bin+3]`.
+    /// Robust local noise floor around `bin` using the median of surrounding bins
+    /// `[bin-outer ... bin-inner]` and `[bin+inner ... bin+outer]`.
+    /// Using the median instead of the mean prevents closely spaced bass harmonics
+    /// (e.g. A0 partials every ~9 bins) from inflating the noise floor.
     static func localNoiseFloor(
-        prefix: [Double],
-        count: Int,
+        magnitudes: [Float],
         bin: Int,
         innerHalf: Int = 4,
-        outerHalf: Int = 22
+        outerHalf: Int = 20
     ) -> Double {
+        let count = magnitudes.count
         guard count > 8 else { return 1e-9 }
         let leftStart = max(1, bin - outerHalf)
         let leftEnd = max(leftStart, bin - innerHalf)
         let rightStart = min(count - 1, bin + innerHalf + 1)
         let rightEnd = min(count, bin + outerHalf + 1)
-        var total = 0.0
-        var bins = 0
+        var neighborhood: [Float] = []
+        neighborhood.reserveCapacity((leftEnd - leftStart) + (rightEnd - rightStart))
         if leftEnd > leftStart {
-            total += prefix[leftEnd] - prefix[leftStart]
-            bins += leftEnd - leftStart
+            for i in leftStart..<leftEnd { neighborhood.append(magnitudes[i]) }
         }
         if rightEnd > rightStart {
-            total += prefix[rightEnd] - prefix[rightStart]
-            bins += rightEnd - rightStart
+            for i in rightStart..<rightEnd { neighborhood.append(magnitudes[i]) }
         }
-        guard bins > 0 else { return 1e-9 }
-        return max(total / Double(bins), 1e-9)
+        guard !neighborhood.isEmpty else { return 1e-9 }
+        neighborhood.sort()
+        return max(Double(neighborhood[neighborhood.count / 2]), 1e-9)
     }
 
     static func refinedFrequency(magnitudes: [Float], bin: Int, fftLength: Int, sampleRate: Double) -> Double {
@@ -94,7 +85,6 @@ enum Spectrum {
         sampleRate: Double,
         near target: Double,
         windowCents: Double,
-        prefix: [Double]? = nil,
         globalFloor: Float? = nil
     ) -> SpectralPeak? {
         guard target > 0, magnitudes.count > 4 else { return nil }
@@ -117,13 +107,7 @@ enum Spectrum {
             return nil
         }
         let floor = globalFloor ?? median(magnitudes)
-        let localFloor: Double
-        if let prefix {
-            localFloor = max(localNoiseFloor(prefix: prefix, count: magnitudes.count, bin: bestBin), Double(floor) * 0.5, 1e-9)
-        } else {
-            let computed = prefixSums(magnitudes)
-            localFloor = max(localNoiseFloor(prefix: computed, count: magnitudes.count, bin: bestBin), Double(floor) * 0.5, 1e-9)
-        }
+        let localFloor = max(localNoiseFloor(magnitudes: magnitudes, bin: bestBin), Double(floor) * 0.5, 1e-9)
         let snr = Double(bestMagnitude) / localFloor
         let frequency = refinedFrequency(
             magnitudes: magnitudes,
@@ -148,13 +132,12 @@ enum Spectrum {
         limit: Int
     ) -> [SpectralPeak] {
         let noise = median(magnitudes)
-        let prefix = prefixSums(magnitudes)
         var found: [SpectralPeak] = []
         guard magnitudes.count > 4 else { return [] }
         for bin in 2..<(magnitudes.count - 2) {
             let mag = magnitudes[bin]
             guard mag >= minMagnitude, mag >= magnitudes[bin - 1], mag > magnitudes[bin + 1] else { continue }
-            let localFloor = max(localNoiseFloor(prefix: prefix, count: magnitudes.count, bin: bin), Double(noise) * 0.5, 1e-9)
+            let localFloor = max(localNoiseFloor(magnitudes: magnitudes, bin: bin), Double(noise) * 0.5, 1e-9)
             let snr = Double(mag) / localFloor
             let frequency = refinedFrequency(magnitudes: magnitudes, bin: bin, fftLength: fftLength, sampleRate: sampleRate)
             found.append(SpectralPeak(

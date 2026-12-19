@@ -34,12 +34,13 @@ public enum NotePitch {
         return min(highestMidi, max(lowestMidi, Int(midi.rounded())))
     }
 
-    /// Primary partial a technician would listen to in each register.
+    /// Partials a technician would usually listen to. Bass fundamentals are weak
+    /// and high-treble upper partials die quickly.
     public static func suggestedPartial(midi: Int) -> Int {
         switch midi {
-        case ..<33: return 5
-        case ..<48: return 3
-        case ..<84: return 2
+        case ..<33: return 6
+        case ..<48: return 4
+        case ..<96: return 2
         default: return 1
         }
     }
