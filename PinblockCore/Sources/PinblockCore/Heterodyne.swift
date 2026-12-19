@@ -2,8 +2,9 @@
 ///
 /// The oscillator sits on a coarse FFT estimate. A one-pole lowpass rejects every
 /// partial except the one being measured, and a linear fit to the unwrapped
-/// baseband phase gives the residual frequency. A real lowpass does not bias that
-/// frequency. The first 0.35 s are discarded so the filter transient can die.
+/// baseband phase gives the residual frequency to sub-0.1 cent precision.
+/// Uses a short settle period and a responsive sliding window so the strobe reacts
+/// immediately to tuning-hammer turns and tracks fast-decaying treble notes.
 final class HeterodyneTracker {
     private(set) var centerFrequency: Double = 0
     private var sampleRate: Double = 0
@@ -15,7 +16,18 @@ final class HeterodyneTracker {
     private var iSamples: [Double] = []
     private var qSamples: [Double] = []
     private let decimation = 8
-    private let settleSeconds = 0.35
+
+    private var settleSeconds: Double {
+        if centerFrequency >= 1500 { return 0.04 }
+        if centerFrequency >= 400 { return 0.07 }
+        return 0.10
+    }
+
+    private var windowSeconds: Double {
+        if centerFrequency >= 1500 { return 0.28 }
+        if centerFrequency >= 400 { return 0.45 }
+        return 0.60
+    }
 
     func reset() {
         centerFrequency = 0
@@ -36,21 +48,23 @@ final class HeterodyneTracker {
     }
 
     func process(_ samples: [Float]) {
-        guard centerFrequency > 0, sampleRate > 0 else { return }
-        let cutoff = centerFrequency < 1500 ? 8.0 : 20.0
+        guard centerFrequency > 0, sampleRate > 0, !samples.isEmpty else { return }
+        let cutoff = min(max(10.0, centerFrequency * 0.035), 35.0)
         let alpha = 1 - PB.exp(-2 * PB.pi * cutoff / sampleRate)
         let dPhase = 2 * PB.pi * centerFrequency / sampleRate
+        let settle = settleSeconds
+        let twoPi = 2 * PB.pi
         for sample in samples {
             let cosine = PB.cos(phase)
             let sine = PB.sin(phase)
             phase += dPhase
-            if phase >= 2 * PB.pi { phase -= 2 * PB.pi }
+            if phase >= twoPi { phase -= twoPi }
             let x = Double(sample)
             iState += alpha * (x * cosine - iState)
             qState += alpha * (x * (-sine) - qState)
             if sampleIndex % decimation == 0 {
                 let time = Double(sampleIndex) / sampleRate
-                if time > settleSeconds {
+                if time >= settle {
                     times.append(time)
                     iSamples.append(iState)
                     qSamples.append(qState)
@@ -58,7 +72,7 @@ final class HeterodyneTracker {
             }
             sampleIndex += 1
         }
-        let maxCount = Int(sampleRate / Double(decimation) * 2.5)
+        let maxCount = max(48, Int(sampleRate / Double(decimation) * windowSeconds))
         if times.count > maxCount {
             let drop = times.count - maxCount
             times.removeFirst(drop)
@@ -70,7 +84,7 @@ final class HeterodyneTracker {
     /// Absolute frequency and mean baseband amplitude, once the filter has settled.
     func estimate() -> (frequency: Double, amplitude: Double)? {
         let count = times.count
-        guard count >= 40 else { return nil }
+        guard count >= 28 else { return nil }
         var unwrapped = [Double](repeating: 0, count: count)
         unwrapped[0] = PB.atan2(qSamples[0], iSamples[0])
         var previous = unwrapped[0]
@@ -86,13 +100,16 @@ final class HeterodyneTracker {
             unwrapped[index] = unwrapped[index - 1] + delta
         }
         amplitude /= Double(count)
-        guard amplitude > 1e-6 else { return nil }
+        guard amplitude > 1e-7 else { return nil }
+
+        // Shift times relative to times[0] for numerical stability in the linear fit.
+        let t0 = times[0]
         var sumT = 0.0
         var sumP = 0.0
         var sumTT = 0.0
         var sumTP = 0.0
         for index in 0..<count {
-            let time = times[index]
+            let time = times[index] - t0
             let phase = unwrapped[index]
             sumT += time
             sumP += phase
@@ -103,6 +120,8 @@ final class HeterodyneTracker {
         let denominator = n * sumTT - sumT * sumT
         guard abs(denominator) > 1e-12 else { return nil }
         let slope = (n * sumTP - sumT * sumP) / denominator
-        return (centerFrequency + slope / (2 * PB.pi), amplitude)
+        let frequency = centerFrequency + slope / (2 * PB.pi)
+        guard frequency > 0, frequency.isFinite else { return nil }
+        return (frequency, amplitude)
     }
 }

@@ -120,7 +120,14 @@ struct SettingsView: View {
 
     private var listeningSection: some View {
         Section {
-            Toggle("Suggest partials when the note changes", isOn: suggestBinding)
+            HStack {
+                Text("Microphone gain")
+                Spacer()
+                Text(String(format: "%+.0f dB", session.micGainDB))
+                    .font(.system(.body, design: .monospaced))
+                    .foregroundStyle(Theme.amber)
+            }
+            Slider(value: micGainBinding, in: InputGain.minDB...InputGain.maxDB, step: 1)
             Toggle("Auto note", isOn: autoNoteBinding)
             Toggle("Auto-advance after the note is in tune", isOn: advanceBinding)
             if session.autoAdvanceEnabled {
@@ -149,7 +156,7 @@ struct SettingsView: View {
         } header: {
             Text("Listening")
         } footer: {
-            Text("Auto-advance waits until you leave auto note. Deep bass is steadier on partial 4 or 6; the top octave is steadier on partial 1.")
+            Text("Raise Microphone gain if the phone is further from the piano or notes are quiet. Auto-advance waits until you turn off Auto note.")
         }
     }
 
@@ -236,8 +243,8 @@ struct SettingsView: View {
         )
     }
 
-    private var suggestBinding: Binding<Bool> {
-        Binding(get: { session.suggestPartials }, set: { session.suggestPartials = $0; session.persistPreferences() })
+    private var micGainBinding: Binding<Double> {
+        Binding(get: { session.micGainDB }, set: { session.setMicGainDB($0) })
     }
 
     private var autoNoteBinding: Binding<Bool> {

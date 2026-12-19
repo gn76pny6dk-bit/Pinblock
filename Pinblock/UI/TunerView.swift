@@ -5,7 +5,7 @@ import UIKit
 struct TunerView: View {
     @Environment(TunerSession.self) private var session
     @Environment(TuningStore.self) private var store
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         Screen {
@@ -41,7 +41,7 @@ struct TunerView: View {
             )
             .frame(height: 168)
             readout
-            partialPicker
+            micGainCard
             controls
             KeyboardStrip(selected: session.selectedMidi) { session.select(midi: $0) }
             if let message = session.statusMessage, session.permission != .denied {
@@ -104,62 +104,69 @@ struct TunerView: View {
             Text(session.reading.confidence < 0.2 ? "—.—" : Format.cents(session.reading.cents))
                 .font(.system(size: 48, weight: .medium, design: .monospaced))
                 .foregroundStyle(Theme.centsColor(session.reading.cents, confidence: session.reading.confidence))
-            Text("cents")
-                .font(.caption)
-                .foregroundStyle(Theme.tertiary)
-            HStack(spacing: 14) {
-                Text(session.reading.measuredFrequency > 0 ? Format.hertz(session.reading.measuredFrequency) : "— Hz")
+            HStack(spacing: 16) {
+                Text(session.reading.confidence >= 0.2 && session.reading.measuredFrequency > 0
+                     ? Format.hertz(session.reading.measuredFrequency)
+                     : "— Hz")
                 Text(beatLine)
             }
             .font(.system(size: 13, weight: .medium, design: .monospaced))
             .foregroundStyle(Theme.secondary)
-            levelMeter
-            if session.reading.isClipping {
-                Text("Signal is clipping. Move the phone back.")
+        }
+    }
+
+    private var micGainCard: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(session.reading.isClipping ? Theme.sharp : Theme.amber)
+                levelMeter
+                Text(session.reading.isClipping ? "CLIP" : String(format: "%+.0f dB", session.micGainDB))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(session.reading.isClipping ? Theme.sharp : Theme.secondary)
+                    .frame(width: 52, alignment: .trailing)
+            }
+            HStack(spacing: 10) {
+                Text("Mic gain")
                     .font(.caption)
-                    .foregroundStyle(Theme.sharp)
+                    .foregroundStyle(Theme.secondary)
+                Slider(
+                    value: micGainBinding,
+                    in: InputGain.minDB...InputGain.maxDB,
+                    step: 1
+                )
+                .tint(Theme.amber)
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Theme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Theme.stroke, lineWidth: 1)
+                )
+        )
     }
 
     private var levelMeter: some View {
         GeometryReader { proxy in
+            let level = CGFloat(min(1, max(0, session.reading.inputLevel)))
+            let barColor: Color = session.reading.isClipping
+                ? Theme.sharp
+                : (level > 0.72 ? Theme.green : Theme.amber)
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.surfaceRaised)
                 Capsule()
-                    .fill(session.reading.isClipping ? Theme.sharp : Theme.amber)
-                    .frame(width: proxy.size.width * CGFloat(min(1, session.reading.rms * 5)))
+                    .fill(barColor)
+                    .frame(width: max(level > 0.01 ? 4 : 0, proxy.size.width * level))
+                    .animation(.easeOut(duration: 0.08), value: level)
             }
         }
-        .frame(height: 4)
-        .padding(.horizontal, 48)
+        .frame(height: 8)
         .accessibilityLabel("Input level")
-    }
-
-    private var partialPicker: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 6) {
-                ForEach([1, 2, 3, 4, 5, 6, 8], id: \.self) { partial in
-                    Button {
-                        session.setPartial(partial)
-                    } label: {
-                        Text("\(partial)")
-                            .font(.system(size: 15, weight: .semibold, design: .rounded))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(session.partial == partial ? Theme.amber : Theme.surface)
-                            )
-                            .foregroundStyle(session.partial == partial ? Color.black : Theme.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            Text(partialCaption)
-                .font(.caption)
-                .foregroundStyle(Theme.tertiary)
-        }
     }
 
     private var controls: some View {
@@ -242,18 +249,10 @@ struct TunerView: View {
     }
 
     private var statusLine: String {
-        if session.reading.confidence < 0.2 { return "PLAY AND HOLD" }
+        if session.reading.confidence < 0.2 { return "PLAY A NOTE" }
         if !session.reading.isRefined { return "SETTLING" }
         if abs(session.reading.cents) < 0.5 { return "IN TUNE" }
         return session.reading.cents < 0 ? "FLAT" : "SHARP"
-    }
-
-    private var partialCaption: String {
-        let suggested = NotePitch.suggestedPartial(midi: session.selectedMidi)
-        if session.partial == suggested {
-            return "Listening to partial \(session.partial)"
-        }
-        return "Listening to partial \(session.partial) · suggested \(suggested)"
     }
 
     private var beatLine: String {
@@ -268,6 +267,13 @@ struct TunerView: View {
         let name = NotePitch.name(midi: session.selectedMidi)
         if session.reading.confidence < 0.2 { return "\(name), no pitch yet" }
         return "\(name), \(Format.cents(session.reading.cents)) cents"
+    }
+
+    private var micGainBinding: Binding<Double> {
+        Binding(
+            get: { session.micGainDB },
+            set: { session.setMicGainDB($0) }
+        )
     }
 
     private var autoNoteBinding: Binding<Bool> {
