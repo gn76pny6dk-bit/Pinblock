@@ -5,7 +5,7 @@ import UIKit
 struct TunerView: View {
     @Environment(TunerSession.self) private var session
     @Environment(TuningStore.self) private var store
-    @Environment(.horizontalSizeClass) private var sizeClass
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         Screen {
